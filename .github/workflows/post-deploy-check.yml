@@ -1,0 +1,64 @@
+# 【検証用リポジトリ】本番の変更案（post-deploy-check.yml）の写し。違いは チェックのスクリプト・故障の注入・定期実行なし のみ
+# 本番の確認：GitHub Pages の公開が終わるたび＋毎朝7時（日本時間）
+# 問題があれば Issue を作成してメールで知らせ、公開直後の失敗なら「直前の変更を取り消す」Pull Request を自動で作る。
+# 取り消しの反映（マージ）はオーナーの承認制（自動ではマージしない）。
+name: 本番サイトの確認
+on:
+  page_build:
+  workflow_dispatch:   # 検証用：毎朝の定期実行は省略。故障の注入は fault で指定
+    inputs:
+      fault:
+        description: '故障の注入（空/transient/conn/persistent）'
+        required: false
+        default: ''
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write   # 取り消しPRで CI（サイトの自動テスト）を起動するため
+concurrency:
+  group: post-deploy-check
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 取り消し対象（マージコミット）と親コミットを正確にたどるため
+      - name: 公開の反映を待つ
+        if: github.event_name == 'page_build'
+        run: sleep 90
+      - name: 本番チェック
+        id: smoke
+        run: FAULT="${{ inputs.fault }}" python3 _tools/checks/sandbox_check.py smoke --json smoke.json
+      - name: 失敗したら Issue と取り消しPRを作成
+        if: failure() && steps.smoke.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 取り消し対象＝今回公開されたコミット（page_build の対象。無ければ実行時の main）
+          SHA="${{ github.event.build.commit || github.sha }}"
+          BODY=$(python3 -c "import json;d=json.load(open('smoke.json'));print('\n'.join('- '+e for e in d['errors'][:40]))")
+          TITLE="本番チェックで問題を検出（$(date -u -d '+9 hours' '+%Y-%m-%d %H:%M') JST）"
+          MSG="$(printf '本番サイトの自動確認で問題が見つかりました（一時的なエラーは最大3回まで再試行済み）。\n\n%s\n\n直近の公開コミット: %s\n実行ログ: %s/%s/actions/runs/%s' "$BODY" "$SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+          # 重複防止：未解決の「本番チェックで問題を検出」Issue があれば、新しく作らずコメントを追記する
+          OPEN=$(gh issue list --state open --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
+          if [ -n "$OPEN" ]; then gh issue comment "$OPEN" --body "$(printf '【再発・継続】%s\n\n%s' "$TITLE" "$MSG")"; else gh issue create --title "$TITLE" --body "$MSG"; fi
+          if [ "${{ github.event_name }}" = "page_build" ]; then
+            git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            # 取り消しPRの作成まで（自動マージはしない）。マージコミット対応・他の変更を巻き戻さない確認・重複防止・CI起動は make_rollback.sh で行う
+            ROLLBACK_REASON="本番チェックの失敗を受けて自動で作成した取り消しPRです。" ROLLBACK_TITLE_SUFFIX="（本番チェック失敗）" \
+              bash _tools/checks/make_rollback.sh "$SHA" auto || echo "取り消しPRは作成しませんでした（理由は上の表示を参照）。Issue で通知済みです。"
+          fi
+      - name: 回復したら未解決の Issue に記録（Issue を閉じるのはオーナー）
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OPEN=$(gh issue list --state open --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
+          LAST=$( [ -n "$OPEN" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$OPEN/comments?per_page=100" --jq '.[-1].body // ""' || true)
+          if [ -n "$OPEN" ] && ! printf '%s' "$LAST" | grep -q '正常に戻りました'; then   # 同じ回復の記録を毎日重ねない
+            gh issue comment "$OPEN" --body "$(printf '本番チェックが正常に戻りました（%s JST）。内容を確認のうえ、問題なければこの Issue を閉じてください。\n実行ログ: %s/%s/actions/runs/%s' "$(date -u -d '+9 hours' '+%Y-%m-%d %H:%M')" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+          fi

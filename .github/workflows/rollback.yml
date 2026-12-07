@@ -1,0 +1,28 @@
+# 手動の取り消し：Actions 画面で「Run workflow」を押し、元に戻したいコミットIDを入れると、取り消しPRを作成する。
+# マージするまで本番は変わらない（承認制）。
+name: 変更の取り消し（ロールバック）
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: '元に戻すコミットID（例: 3beee3d）'
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write   # 取り消しPRで CI（サイトの自動テスト）を起動するため
+jobs:
+  revert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 取り消しPRを作成
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA_IN: ${{ inputs.sha }}
+        run: |
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 取り消しPRの作成まで（自動マージはしない）。マージコミット対応・対象の確認・重複防止・CI起動は make_rollback.sh で行う
+          ROLLBACK_REASON="手動で依頼された取り消しPRです。" bash _tools/checks/make_rollback.sh "$SHA_IN" manual

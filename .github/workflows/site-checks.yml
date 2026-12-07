@@ -1,0 +1,18 @@
+# 【検証用】PR ごとの自動テスト（本番の site-checks.yml と同じく job 名は check、pull_request と workflow_dispatch で動く）
+name: サイトの自動テスト
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: チェック
+        run: |
+          bash -n _tools/checks/make_rollback.sh
+          python3 _tools/checks/sandbox_check.py static
