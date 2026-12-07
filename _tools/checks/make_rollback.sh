@@ -61,7 +61,7 @@ if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state all --head "$BR" --json num
   say "取り消しブランチ $BR のPRが既にあります（重複のため作りません）"; out "result=duplicate"; exit 4
 fi
 PRNUM=$(git log -1 --format=%s "$SHA" | sed -n 's/^Merge pull request #\([0-9]*\).*/\1/p')
-BODY=$(printf '%s\n\n- 取り消し対象：%s（%s）%s\n- 取り消すファイル：\n%s\n\nこのPRは自動ではマージされません。CI（サイトの自動テスト）の合格を確認し、問題の原因がこの変更であればオーナーがマージしてください（マージすると本番が元に戻ります）。' \
+BODY=$(printf '%s\n\n- 取り消し対象：%s（%s）%s\n- 取り消すファイル：\n%s\n\nこのPRは自動ではマージされません。\n1. PR画面の「Approve and run workflows」を押して CI（サイトの自動テスト）を実行してください（自動で作られたPRでは、この承認をしないと必須チェックが満たされません。先に自動起動した CI の結果は参考です）。\n2. CI の合格を確認し、問題の原因がこの変更であればオーナーがマージしてください（マージすると本番が元に戻ります）。' \
   "${ROLLBACK_REASON:-取り消しPRです。}" "$SHA" "$KIND" "${PRNUM:+／元のPR #$PRNUM}" "$(echo "$REVERT_FILES" | sed 's/^/  - /')")
 gh pr create --base "$BASE" --head "$BR" --title "【取り消し】$SHORT の変更を元に戻す${ROLLBACK_TITLE_SUFFIX:-}" --body "$BODY"
 # GITHUB_TOKEN で作ったPRでは CI が自動で動かないため、手動実行の形で起動する（workflow_dispatch は必ず実行される）
