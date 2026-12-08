@@ -60,10 +60,9 @@ fi
 if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state all --head "$BR" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
   say "取り消しブランチ $BR のPRが既にあります（重複のため作りません）"; out "result=duplicate"; exit 4
 fi
-REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}"
 PRNUM=$(git log -1 --format=%s "$SHA" | sed -n 's/^Merge pull request #\([0-9]*\).*/\1/p')
-BODY=$(printf '%s\n\n- 取り消し対象：%s（%s）%s\n- 取り消すファイル：\n%s\n\nこのPRは自動ではマージされません。\n1. PR画面の「Approve and run workflows」を押して CI（サイトの自動テスト）を実行してください（自動で作られたPRでは、この承認をしないと必須チェックが満たされません。先に自動起動した CI の結果は参考です）。\n2. マージの直前に、このPRを作った後に別の公開がないことを確認してください：%s/compare/%s...%s を開き、表示されるコミットが0件なら別の公開はありません。1件以上あれば、マージせずに内容を確認して判断してください。\n3. CI の合格を確認し、問題の原因がこの変更であればオーナーがマージしてください（マージすると本番が元に戻ります）。' \
-  "${ROLLBACK_REASON:-取り消しPRです。}" "$SHA" "$KIND" "${PRNUM:+／元のPR #$PRNUM}" "$(echo "$REVERT_FILES" | sed 's/^/  - /')" "$REPO_URL" "${HEAD_MAIN:0:7}" "$BASE")
+BODY=$(printf '%s\n\n- 取り消し対象：%s（%s）%s\n- 取り消すファイル：\n%s\n\nこのPRは自動ではマージされません。\n1. PR画面の「Approve and run workflows」を押して CI（サイトの自動テスト）を実行してください（自動で作られたPRでは、この承認をしないと必須チェックが満たされません。先に自動起動した CI の結果は参考です）。\n2. CI の合格を確認し、問題の原因がこの変更であればオーナーがマージしてください（マージすると本番が元に戻ります）。' \
+  "${ROLLBACK_REASON:-取り消しPRです。}" "$SHA" "$KIND" "${PRNUM:+／元のPR #$PRNUM}" "$(echo "$REVERT_FILES" | sed 's/^/  - /')")
 gh pr create --base "$BASE" --head "$BR" --title "【取り消し】$SHORT の変更を元に戻す${ROLLBACK_TITLE_SUFFIX:-}" --body "$BODY"
 # GITHUB_TOKEN で作ったPRでは CI が自動で動かないため、手動実行の形で起動する（workflow_dispatch は必ず実行される）
 gh workflow run site-checks.yml --ref "$BR" || say "CIの起動に失敗しました。PR画面の「Approve and run workflows」、または Actions の「サイトの自動テスト」→ Run workflow（ブランチ $BR）で実行してください"

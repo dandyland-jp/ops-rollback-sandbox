@@ -8,7 +8,7 @@ on:
   workflow_dispatch:   # 検証用：毎朝の定期実行は省略。故障の注入は fault で指定
     inputs:
       fault:
-        description: '故障の注入（空/transient/conn/persistent/down/crash）'
+        description: '故障の注入（空/transient/conn/persistent）'
         required: false
         default: ''
 permissions:
@@ -33,27 +33,8 @@ jobs:
       - name: 本番チェック
         id: smoke
         run: FAULT="${{ inputs.fault }}" python3 _tools/checks/sandbox_check.py smoke --json smoke.json
-      - name: 失敗の種類を判定（監視処理の失敗・接続不能・サイトの不具合を分ける）
-        id: kind
-        if: failure() && steps.smoke.outcome == 'failure'
-        run: |
-          python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          import json, re
-          try:
-              errs = json.load(open('smoke.json', encoding='utf-8'))['errors']
-              assert isinstance(errs, list) and errs
-          except Exception:
-              print('kind=monitor')      # 結果ファイルが無い・壊れている＝チェック処理自体の失敗
-          else:
-              print('kind=unreachable' if all(re.search(r'HTTP 0(?!\d)', e) for e in errs) else 'kind=site')
-          PY
-      - name: 監視処理そのものの失敗（サイトの障害とは扱わない）
-        if: failure() && steps.kind.outputs.kind == 'monitor'
-        run: |
-          echo "本番チェックの処理自体が失敗しました（結果ファイルなし）。サイトの障害とは判断せず、Issue・取り消しPRは作りません。実行ログを確認してください。" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
       - name: 失敗したら Issue と取り消しPRを作成
-        if: failure() && (steps.kind.outputs.kind == 'site' || steps.kind.outputs.kind == 'unreachable')
+        if: failure() && steps.smoke.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -61,15 +42,11 @@ jobs:
           SHA="${{ github.event.build.commit || github.sha }}"
           BODY=$(python3 -c "import json;d=json.load(open('smoke.json'));print('\n'.join('- '+e for e in d['errors'][:40]))")
           TITLE="本番チェックで問題を検出（$(date -u -d '+9 hours' '+%Y-%m-%d %H:%M') JST）"
-          NOTE=""; [ "${{ steps.kind.outputs.kind }}" = "unreachable" ] && NOTE="（すべてのURLに接続できませんでした。サーバー・通信の障害、または監視側の通信障害の可能性があります。取り消しPRは作りません）"
-          MSG="$(printf '本番サイトの自動確認で問題が見つかりました（一時的なエラーは最大3回まで再試行済み）。%s\n\n%s\n\n直近の公開コミット: %s\n実行ログ: %s/%s/actions/runs/%s' "$NOTE" "$BODY" "$SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+          MSG="$(printf '本番サイトの自動確認で問題が見つかりました（一時的なエラーは最大3回まで再試行済み）。\n\n%s\n\n直近の公開コミット: %s\n実行ログ: %s/%s/actions/runs/%s' "$BODY" "$SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
           # 重複防止：未解決の「本番チェックで問題を検出」Issue があれば、新しく作らずコメントを追記する
           OPEN=$(gh issue list --state open --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
           if [ -n "$OPEN" ]; then gh issue comment "$OPEN" --body "$(printf '【再発・継続】%s\n\n%s' "$TITLE" "$MSG")"; else gh issue create --title "$TITLE" --body "$MSG"; fi
-          if [ "${{ steps.kind.outputs.kind }}" = "unreachable" ]; then
-            # すべて接続できない（HTTP 0）＝サーバー・通信側の障害、または監視側の通信障害の可能性。内容の取り消しでは直らないため取り消しPRは作らない
-            echo "すべてのURLに接続できませんでした。取り消しPRは作りません（Issue で通知済み）。" | tee -a "$GITHUB_STEP_SUMMARY"
-          elif [ "${{ github.event_name }}" = "page_build" ]; then
+          if [ "${{ github.event_name }}" = "page_build" ]; then
             git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             # 取り消しPRの作成まで（自動マージはしない）。マージコミット対応・他の変更を巻き戻さない確認・重複防止・CI起動は make_rollback.sh で行う
             ROLLBACK_REASON="本番チェックの失敗を受けて自動で作成した取り消しPRです。" ROLLBACK_TITLE_SUFFIX="（本番チェック失敗）" \
