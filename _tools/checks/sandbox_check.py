@@ -6,6 +6,8 @@
              transient  … 各URLの1回目だけ 503（再試行で回復するはず）
              conn       … 各URLの1回目だけ 接続失敗（HTTP 0）
              persistent … 常に 503（失敗として扱われるはず）
+             down       … 常に 接続失敗（HTTP 0）
+             crash      … チェック処理自体が異常終了（結果ファイルなし）
 """
 import glob, json, os, re, sys, time, urllib.error, urllib.request
 
@@ -50,6 +52,10 @@ def _fetch_once(url, timeout):   # 故障の注入（検証用サイトだけ）
     n = _seen[url] = _seen.get(url, 0) + 1
     if FAULT == 'persistent':
         return 503, b''
+    if FAULT == 'down':
+        return 0, b'connection refused (injected)'
+    if FAULT == 'crash':
+        raise SystemExit('監視処理の異常終了（注入）')
     if FAULT == 'transient' and n == 1:
         return 503, b''
     if FAULT == 'conn' and n == 1:
