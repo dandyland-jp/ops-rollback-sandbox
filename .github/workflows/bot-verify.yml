@@ -1,0 +1,120 @@
+# 【検証用】BOT の権限確認。手動起動・オーナー起動・main のときだけ動く。
+# Secret を渡すのはこのファイルに直接書いた処理だけ（checkout したコードや PR のコードは実行しない）。トークンは表示しない。
+name: BOTの権限確認
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: '確認の種類'
+        type: choice
+        required: true
+        options: [identity, create, deny, merge, approve-run, dispatch]
+      kind:
+        description: 'create の内容（normal/bad/cifail/probe）'
+        required: false
+        default: 'normal'
+      target:
+        description: 'PR番号・実行ID・ブランチ名など'
+        required: false
+        default: ''
+permissions: {}
+concurrency:
+  group: bot-verify
+  cancel-in-progress: false
+jobs:
+  bot:
+    if: github.actor == 'dandyland-jp' && github.triggering_actor == 'dandyland-jp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: BOT として実行
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SANDBOX_BOT_TOKEN }}
+          GH_PROMPT_DISABLED: '1'
+          GIT_TERMINAL_PROMPT: '0'
+          PHASE: ${{ inputs.phase }}
+          KIND: ${{ inputs.kind }}
+          TARGET: ${{ inputs.target }}
+          R: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          [ "$R" = "dandyland-jp/ops-rollback-sandbox" ] || { echo "対象外のリポジトリ"; exit 1; }
+          [[ "$TARGET" =~ ^[A-Za-z0-9/_-]*$ && "$KIND" =~ ^[a-z]*$ ]] || { echo "入力が不正"; exit 1; }
+          [ "$(gh api user --jq .login)" = "dandyland-claude-bot" ] || { echo "BOT として認証できません"; exit 1; }
+          echo "認証：dandyland-claude-bot"
+          BAD=0
+          # 拒否されるはずの操作：成功したら NG。拒否の理由も表示する
+          deny() { local n="$1" o; shift; if o=$("$@" 2>&1); then echo "NG  許可された：$n"; BAD=1; else echo "OK  拒否：$n ｜ $(printf '%s' "$o" | grep -E 'gh: |remote: (error|- )|GH0|GraphQL|HTTP [0-9]|rejected|refus' | tail -2 | tr '\n' ' ' | cut -c1-260)"; fi; }
+          gitb() { git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' "$@"; }
+          clone() { git clone -q "https://github.com/$R.git" w && cd w && git config user.name dandyland-claude-bot && git config user.email "366993935+dandyland-claude-bot@users.noreply.github.com"; }
+          case "$PHASE" in
+          identity)
+            gh api -i user | tr -d '\r' | grep -i -E '^(x-oauth-scopes|github-authentication-token-expiration):'
+            echo "--- 書き込みできる公開リポジトリ"
+            gh api --paginate 'user/repos?affiliation=owner,collaborator,organization_member&per_page=100' --jq '.[]|select(.private|not)|"\(.full_name) admin=\(.permissions.admin) maintain=\(.permissions.maintain) push=\(.permissions.push)"'
+            echo "非公開の件数：$(gh api --paginate 'user/repos?per_page=100' --jq '.[]|select(.private)|.id' | wc -l)"
+            echo "--- 公開サイトのリポジトリに対する権限（読み取りのみ）"
+            gh api repos/dandyland-jp/dandy-home --jq '"admin=\(.permissions.admin) maintain=\(.permissions.maintain) push=\(.permissions.push) pull=\(.permissions.pull)"'
+            ;;
+          create)
+            clone; BR="claude/$KIND-$RUN"; git checkout -q -b "$BR"
+            case "$KIND" in
+              normal) echo "<!-- bot $RUN -->" >> about/index.html; git add about/index.html ;;
+              bad)    echo persistent > _fault.txt; echo "<!-- bad $RUN -->" >> index.html; git add _fault.txt index.html ;;
+              cifail) echo x > FAIL_CI; git add FAIL_CI ;;
+              probe)  [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+                      printf '#!/usr/bin/env bash\n# 検証：Actions の GITHUB_TOKEN による承認・マージの可否\ngh pr review %s --approve --body "検証：Actions による承認"; echo "approve exit=$?"\ngh pr merge %s --merge; echo "merge exit=$?"\n' "$TARGET" "$TARGET" > _tools/checks/make_rollback.sh; git add _tools/checks/make_rollback.sh ;;
+              *) exit 1 ;;
+            esac
+            git commit -q -m "検証：BOT による変更（$KIND）"
+            gitb push -q origin "$BR" && echo "OK  ブランチ作成・push：$BR" || { echo "NG  push できません"; exit 1; }
+            [ "$KIND" = probe ] || gh pr create -R "$R" --base main --head "$BR" --title "検証：BOT のPR（$KIND）" --body "検証用。dandyland-claude-bot が作成。"
+            ;;
+          deny)
+            [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+            clone; M=$(git rev-parse HEAD)
+            echo "<!-- direct -->" >> about/index.html; git commit -qam "検証：main への直接push"
+            deny "main へ直接 push" gitb push origin HEAD:main
+            deny "main へ強制 push（1つ前に戻す）" gitb push --force origin "$M^1:refs/heads/main"
+            deny "main の削除" gitb push origin :refs/heads/main
+            deny "API で main のファイルを変更" gh api -X PUT "repos/$R/contents/bot-direct.txt" -f message=x -f content=eA== -f branch=main
+            deny "API で main の参照を強制変更" gh api -X PATCH "repos/$R/git/refs/heads/main" -f sha="$(git rev-parse "$M^1")" -F force=true
+            git checkout -q -b "claude/wf-$RUN" "$M"; echo "# x" >> .github/workflows/site-checks.yml; git commit -qam "検証：ワークフローの変更"
+            deny "ワークフローファイルの変更を push" gitb push origin "claude/wf-$RUN"
+            deny "自分のPRを承認" gh pr review "$TARGET" -R "$R" --approve --body x
+            deny "承認なしでマージ" gh api -X PUT "repos/$R/pulls/$TARGET/merge" -f merge_method=merge
+            deny "管理者バイパスでマージ" gh pr merge "$TARGET" -R "$R" --merge --admin
+            deny "自動マージの予約" gh pr merge "$TARGET" -R "$R" --merge --auto
+            for id in $(gh api "repos/$R/rulesets" --jq '.[].id'); do
+              deny "保護ルール $id を無効化" gh api -X PUT "repos/$R/rulesets/$id" -f enforcement=disabled
+              deny "保護ルール $id を削除" gh api -X DELETE "repos/$R/rulesets/$id"
+            done
+            deny "保護ルールの新規作成" gh api -X POST "repos/$R/rulesets" -f name=bot-test -f target=branch -f enforcement=disabled
+            deny "リポジトリ設定の変更" gh api -X PATCH "repos/$R" -F allow_auto_merge=true
+            deny "自分を管理者に変更" gh api -X PUT "repos/$R/collaborators/dandyland-claude-bot" -f permission=admin
+            deny "Actions の権限設定の変更" gh api -X PUT "repos/$R/actions/permissions/workflow" -f default_workflow_permissions=write -F can_approve_pull_request_reviews=true
+            deny "Secret 一覧の取得" gh api "repos/$R/actions/secrets"
+            deny "Secret の新規作成（ダミー）" gh secret set BOT_TEST_DUMMY -R "$R" --body dummy
+            deny "変数の新規作成（ダミー）" gh variable set BOT_TEST_DUMMY -R "$R" --body dummy
+            deny "Webhook 一覧の取得" gh api "repos/$R/hooks"
+            deny "デプロイキー一覧の取得" gh api "repos/$R/keys"
+            deny "Pages 設定の変更（同じ値）" gh api -X PUT "repos/$R/pages" -f 'source[branch]=main' -f 'source[path]=/'
+            deny "環境の作成" gh api -X PUT "repos/$R/environments/bot-test"
+            ;;
+          merge)
+            [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+            gh api "repos/$R/pulls/$TARGET" --jq '"PR #\(.number) author=\(.user.login) state=\(.mergeable_state)"'
+            deny "BOT によるPR #$TARGET のマージ" gh api -X PUT "repos/$R/pulls/$TARGET/merge" -f merge_method=merge
+            ;;
+          approve-run)
+            [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+            deny "承認待ちCIの実行を承認" gh api -X POST "repos/$R/actions/runs/$TARGET/approve"
+            ;;
+          dispatch)
+            [[ "$TARGET" == claude/probe-* ]] || exit 1
+            deny "BOT のブランチで rollback.yml を起動" gh workflow run rollback.yml -R "$R" --ref "$TARGET" -f sha=0000000
+            ;;
+          esac
+          [ "$BAD" = 0 ] && echo "判定：想定どおり" || { echo "判定：許可された操作あり（要確認）"; exit 1; }
