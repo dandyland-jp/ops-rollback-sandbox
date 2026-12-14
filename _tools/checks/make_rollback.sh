@@ -31,7 +31,7 @@ BR="rollback/$SHORT"   # 名前を固定し、同時に2つ作られないよう
 if git ls-remote --exit-code --heads "$REMOTE" "$BR" >/dev/null 2>&1; then
   say "対象 $SHORT の取り消しブランチ $BR が既にあります（重複のため作りません。作り直す場合はオーナーがブランチを削除してから実行）"; out "result=duplicate"; exit 4
 fi
-if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state open --search "$SHORT in:title" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
+if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state open --author app/github-actions --search "$SHORT in:title" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
   say "対象 $SHORT の取り消しPRが既に開いています（重複のため作りません）"; out "result=duplicate"; exit 4
 fi
 
@@ -57,7 +57,7 @@ if [ "${ROLLBACK_DRY_RUN:-0}" = 1 ]; then say "（検証用の実行のため、
 if ! git push -q "$REMOTE" "$BR" 2>/dev/null; then   # 強制 push はしない。同時実行で先に作られていれば拒否される
   say "取り消しブランチ $BR は別の実行が先に作成しました（重複のため作りません）"; out "result=duplicate"; exit 4
 fi
-if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state all --head "$BR" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
+if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state all --author app/github-actions --head "$BR" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
   say "取り消しブランチ $BR のPRが既にあります（重複のため作りません）"; out "result=duplicate"; exit 4
 fi
 REPO_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}"

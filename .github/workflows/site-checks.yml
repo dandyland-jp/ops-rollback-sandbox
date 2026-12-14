@@ -12,6 +12,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: チェック用スクリプトは main のものを使う（PR 側の書き換えでテストを無効化させない）
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch -q --depth=1 origin "${{ github.base_ref }}"
+          git checkout FETCH_HEAD -- _tools/checks/
+          git diff --quiet HEAD -- _tools/checks/ || echo "::warning::このPRはチェック用スクリプトを変更しています。変更後のスクリプトはマージ後に有効になります（このCIでは main のものを使用）。"
       - name: チェック
         run: |
           bash -n _tools/checks/make_rollback.sh

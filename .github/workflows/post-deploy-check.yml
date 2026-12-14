@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   smoke:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || github.triggering_actor == 'dandyland-jp')   # 対策：BOT のブランチや BOT の手動起動では動かさない
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -64,7 +65,7 @@ jobs:
           NOTE=""; [ "${{ steps.kind.outputs.kind }}" = "unreachable" ] && NOTE="（すべてのURLに接続できませんでした。サーバー・通信の障害、または監視側の通信障害の可能性があります。取り消しPRは作りません）"
           MSG="$(printf '本番サイトの自動確認で問題が見つかりました（一時的なエラーは最大3回まで再試行済み）。%s\n\n%s\n\n直近の公開コミット: %s\n実行ログ: %s/%s/actions/runs/%s' "$NOTE" "$BODY" "$SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
           # 重複防止：未解決の「本番チェックで問題を検出」Issue があれば、新しく作らずコメントを追記する
-          OPEN=$(gh issue list --state open --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
+          OPEN=$(gh issue list --state open --author app/github-actions --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
           if [ -n "$OPEN" ]; then gh issue comment "$OPEN" --body "$(printf '【再発・継続】%s\n\n%s' "$TITLE" "$MSG")"; else gh issue create --title "$TITLE" --body "$MSG"; fi
           if [ "${{ steps.kind.outputs.kind }}" = "unreachable" ]; then
             # すべて接続できない（HTTP 0）＝サーバー・通信側の障害、または監視側の通信障害の可能性。内容の取り消しでは直らないため取り消しPRは作らない
@@ -80,7 +81,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          OPEN=$(gh issue list --state open --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
+          OPEN=$(gh issue list --state open --author app/github-actions --search '"本番チェックで問題を検出" in:title' --json number --jq '.[0].number // empty')
           LAST=$( [ -n "$OPEN" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$OPEN/comments?per_page=100" --jq '.[-1].body // ""' || true)
           if [ -n "$OPEN" ] && ! printf '%s' "$LAST" | grep -q '正常に戻りました'; then   # 同じ回復の記録を毎日重ねない
             gh issue comment "$OPEN" --body "$(printf '本番チェックが正常に戻りました（%s JST）。内容を確認のうえ、問題なければこの Issue を閉じてください。\n実行ログ: %s/%s/actions/runs/%s' "$(date -u -d '+9 hours' '+%Y-%m-%d %H:%M')" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
