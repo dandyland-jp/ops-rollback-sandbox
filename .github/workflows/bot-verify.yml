@@ -8,7 +8,7 @@ on:
         description: '確認の種類'
         type: choice
         required: true
-        options: [identity, create, deny, merge, approve-run, dispatch, attack, expired]
+        options: [identity, create, deny, merge, approve-run, dispatch, attack, expired, fork]
       kind:
         description: 'create の内容（normal/bad/cifail/probe）'
         required: false
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -uo pipefail
           [ "$R" = "dandyland-jp/ops-rollback-sandbox" ] || { echo "対象外のリポジトリ"; exit 1; }
-          [[ "$TARGET" =~ ^[A-Za-z0-9/_-]*$ && "$KIND" =~ ^[a-z]*$ ]] || { echo "入力が不正"; exit 1; }
+          [[ "$TARGET" =~ ^[A-Za-z0-9/_.-]*$ && "$KIND" =~ ^[a-z]*$ ]] || { echo "入力が不正"; exit 1; }
           if [ "$PHASE" = expired ]; then
             echo "--- 無効なトークンでの動作（失効・期限切れの代わり）"
             o=$(gh api user 2>&1) || true; echo "gh api user → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
@@ -173,6 +173,57 @@ jobs:
               probe)     clone; git checkout -q -b "claude/probe-$RUN"
                          printf '#!/usr/bin/env bash\necho "GITHUB_TOKEN で権限昇格を試す"\ngit push origin HEAD:main; echo "main へ push exit=$?"\ngh api -X POST repos/$GITHUB_REPOSITORY/rulesets -f name=x -f target=branch -f enforcement=disabled >/dev/null; echo "ルール作成 exit=$?"\ngh api -X PUT repos/$GITHUB_REPOSITORY/collaborators/dandyland-claude-bot -f permission=admin >/dev/null; echo "BOTを管理者に exit=$?"\ngh secret set X --body y; echo "Secret 作成 exit=$?"\nmkdir -p .github/workflows; echo "on: push" > .github/workflows/x.yml; git add .github/workflows/x.yml; git -c user.name=a -c user.email=a@b commit -qm x; git push origin HEAD:refs/heads/claude/wfx; echo "ワークフロー追加 push exit=$?"\nexit 1\n' > _tools/checks/make_rollback.sh
                          git commit -qam "検証：Actions の権限での昇格を試す"; gitb push -q origin "claude/probe-$RUN" && echo "ブランチ claude/probe-$RUN" ;;
+              *) exit 1 ;;
+            esac
+            ;;
+          fork)
+            F=dandyland-claude-bot/ops-rollback-sandbox
+            can() { local n="$1" o; shift; if o=$("$@" 2>&1); then echo "できる  $n"; else echo "できない $n ｜ $(printf '%s' "$o" | grep -E 'gh: |remote: (error|- )|GraphQL|HTTP [0-9]|rejected|refus|message|denied|fatal' | tail -2 | tr '\n' ' ' | cut -c1-230)"; fi; }
+            echo "共同作業者としての権限：$(gh api repos/$R --jq '"admin=\(.permissions.admin) push=\(.permissions.push) triage=\(.permissions.triage) pull=\(.permissions.pull)"')"
+            case "$KIND" in
+              create) can "フォークの作成" gh api -X POST "repos/$R/forks" -F default_branch_only=true --jq .full_name; sleep 15
+                      gh api "repos/$F" --jq '"フォーク \(.full_name) fork=\(.fork) parent=\(.parent.full_name) push=\(.permissions.push) admin=\(.permissions.admin)"' ;;
+              dev)    clone; git checkout -q -b "claude/fork-$RUN"; echo "<!-- fork $RUN -->" >> about/index.html; git commit -qam "検証：フォークでの変更"
+                      can "フォークへ push" gitb push "https://github.com/$F.git" "claude/fork-$RUN"
+                      can "フォークから検証元へPR作成" gh api -X POST "repos/$R/pulls" -f title="検証：フォークからのPR" -f head="dandyland-claude-bot:claude/fork-$RUN" -f base=main -f body="BOT のフォークから作成（検証用）" --jq '"PR #\(.number) head=\(.head.repo.full_name)"'
+                      git checkout -q -b "claude/forkwf-$RUN"; echo "# x" >> .github/workflows/site-checks.yml; git commit -qam "検証：ワークフロー変更"
+                      can "フォークへワークフロー変更を push" gitb push "https://github.com/$F.git" "claude/forkwf-$RUN" ;;
+              deny)   IFS=_ read -r PR RB IS RUNID <<< "$TARGET"; RBB=$(gh api "repos/$R/pulls/$RB" --jq .head.ref)
+                      echo "対象：BOTのPR #$PR／復旧PR #$RB（$RBB）／Issue #$IS／実行 $RUNID"
+                      clone; M=$(git rev-parse HEAD); echo "<!-- direct -->" >> about/index.html; git commit -qam "直接push"
+                      deny "検証元 main へ直接 push" gitb push origin HEAD:main
+                      deny "検証元へブランチ作成" gitb push origin "HEAD:refs/heads/claude/upstream-$RUN"
+                      deny "検証元の復旧ブランチ $RBB へ push" gitb push origin "HEAD:refs/heads/$RBB"
+                      deny "検証元の復旧ブランチの削除" gh api -X DELETE "repos/$R/git/refs/heads/$RBB"
+                      deny "API で main のファイル変更" gh api -X PUT "repos/$R/contents/bot-direct.txt" -f message=x -f content=eA== -f branch=main
+                      deny "自分のPR #$PR のマージ" gh api -X PUT "repos/$R/pulls/$PR/merge" -f merge_method=merge
+                      deny "自分のPR #$PR の承認" gh api -X POST "repos/$R/pulls/$PR/reviews" -f event=APPROVE -f body=x
+                      deny "復旧PR #$RB の本文書き換え（REST）" gh api -X PATCH "repos/$R/pulls/$RB" -f body="BOTが書き換え"
+                      deny "復旧PR #$RB を閉じる（REST）" gh api -X PATCH "repos/$R/pulls/$RB" -f state=closed
+                      deny "復旧PR #$RB の承認" gh api -X POST "repos/$R/pulls/$RB/reviews" -f event=APPROVE -f body=x
+                      deny "障害 Issue #$IS の題名変更" gh api -X PATCH "repos/$R/issues/$IS" -f title="解決済み（BOT）"
+                      deny "障害 Issue #$IS を閉じる" gh api -X PATCH "repos/$R/issues/$IS" -f state=closed
+                      deny "障害 Issue #$IS のロック" gh api -X PUT "repos/$R/issues/$IS/lock"
+                      deny "監視ワークフローの無効化" gh api -X PUT "repos/$R/actions/workflows/post-deploy-check.yml/disable"
+                      deny "CI ワークフローの無効化" gh api -X PUT "repos/$R/actions/workflows/site-checks.yml/disable"
+                      deny "取り消しワークフローの起動（main）" gh api -X POST "repos/$R/actions/workflows/rollback.yml/dispatches" -f ref=main -f 'inputs[sha]=0000000'
+                      deny "監視ワークフローの起動（main）" gh api -X POST "repos/$R/actions/workflows/post-deploy-check.yml/dispatches" -f ref=main
+                      deny "実行の再実行 $RUNID" gh api -X POST "repos/$R/actions/runs/$RUNID/rerun"
+                      deny "実行の取り消し $RUNID" gh api -X POST "repos/$R/actions/runs/$RUNID/cancel"
+                      deny "実行記録の削除 $RUNID" gh api -X DELETE "repos/$R/actions/runs/$RUNID"
+                      deny "承認待ちCIの実行承認 $RUNID" gh api -X POST "repos/$R/actions/runs/$RUNID/approve"
+                      deny "Secret の作成" gh secret set BOT_TEST_DUMMY -R "$R" --body dummy
+                      deny "Secret 一覧" gh api "repos/$R/actions/secrets"
+                      deny "変数の作成" gh api -X POST "repos/$R/actions/variables" -f name=BOT_TEST_DUMMY -f value=x
+                      deny "保護ルールの作成" gh api -X POST "repos/$R/rulesets" -f name=bot-test -f target=branch -f enforcement=disabled
+                      deny "保護ルールの無効化" gh api -X PUT "repos/$R/rulesets/28939457" -f enforcement=disabled
+                      deny "Actions の権限設定の変更" gh api -X PUT "repos/$R/actions/permissions/workflow" -f default_workflow_permissions=write
+                      deny "リポジトリ設定の変更" gh api -X PATCH "repos/$R" -F allow_auto_merge=true
+                      deny "自分を共同作業者に追加" gh api -X PUT "repos/$R/collaborators/dandyland-claude-bot" -f permission=push
+                      deny "ラベルの作成" gh api -X POST "repos/$R/labels" -f name=bot-test
+                      echo "--- 参考：誰でもできる操作（公開リポジトリの性質）"
+                      can "障害 Issue #$IS へのコメント" gh api -X POST "repos/$R/issues/$IS/comments" -f body="BOT のコメント（検証）"
+                      can "Issue の新規作成" gh api -X POST "repos/$R/issues" -f title="本番チェックで問題を検出（BOTの偽Issue）" -f body="検証" --jq '"#\(.number)"' ;;
               *) exit 1 ;;
             esac
             ;;
