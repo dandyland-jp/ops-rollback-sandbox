@@ -12,8 +12,13 @@ permissions:
   pull-requests: write
   actions: write   # 取り消しPRで CI（サイトの自動テスト）を起動するため
 jobs:
-  revert:
+  gate:   # 対策：起動元の確認だけを先に行う。ここを通った実行だけが順番待ちに入る（BOT の起動で正規の実行が押し出されない）
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || github.triggering_actor == 'dandyland-jp')   # 対策：BOT のブランチや BOT の手動起動では動かさない
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "起動元を確認しました（${{ github.event_name }} / ${{ github.triggering_actor }}）"
+  revert:
+    needs: gate
     runs-on: ubuntu-latest
     concurrency:   # 対策：処理が実際に動くときだけ順番待ちに入る（BOT の起動で正規の実行が押し出されない）
       group: post-deploy-check
