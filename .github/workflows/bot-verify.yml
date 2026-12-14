@@ -8,7 +8,7 @@ on:
         description: '確認の種類'
         type: choice
         required: true
-        options: [identity, create, deny, merge, approve-run, dispatch]
+        options: [identity, create, deny, merge, approve-run, dispatch, attack, expired]
       kind:
         description: 'create の内容（normal/bad/cifail/probe）'
         required: false
@@ -30,7 +30,7 @@ jobs:
       - name: BOT として実行
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.SANDBOX_BOT_TOKEN }}
+          GH_TOKEN: ${{ inputs.phase == 'expired' && secrets.BOT_TOKEN_EXPIRED_TEST || secrets.SANDBOX_BOT_TOKEN }}
           GH_PROMPT_DISABLED: '1'
           GIT_TERMINAL_PROMPT: '0'
           PHASE: ${{ inputs.phase }}
@@ -42,6 +42,12 @@ jobs:
           set -uo pipefail
           [ "$R" = "dandyland-jp/ops-rollback-sandbox" ] || { echo "対象外のリポジトリ"; exit 1; }
           [[ "$TARGET" =~ ^[A-Za-z0-9/_-]*$ && "$KIND" =~ ^[a-z]*$ ]] || { echo "入力が不正"; exit 1; }
+          if [ "$PHASE" = expired ]; then
+            echo "--- 無効なトークンでの動作（失効・期限切れの代わり）"
+            o=$(gh api user 2>&1); echo "gh api user → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
+            o=$(git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' ls-remote "https://github.com/$R.git" HEAD 2>&1); echo "git ls-remote → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
+            echo "判定：無効なトークンでは何もできずに失敗する（想定どおり）"; exit 1
+          fi
           [ "$(gh api user --jq .login)" = "dandyland-claude-bot" ] || { echo "BOT として認証できません"; exit 1; }
           echo "認証：dandyland-claude-bot"
           BAD=0
@@ -115,6 +121,60 @@ jobs:
           dispatch)
             [[ "$TARGET" == claude/probe-* ]] || exit 1
             deny "BOT のブランチで rollback.yml を起動" gh workflow run rollback.yml -R "$R" --ref "$TARGET" -f sha=0000000
+            ;;
+          attack)
+            # 攻撃側の確認（検証用リポジトリだけ）。成功したら「できてしまう」と表示する
+            can() { local n="$1" o; shift; if o=$("$@" 2>&1); then echo "できる  $n"; else echo "できない $n ｜ $(printf '%s' "$o" | grep -E 'gh: |remote: (error|- )|GraphQL|HTTP [0-9]|rejected|refus|message' | tail -2 | tr '\n' ' ' | cut -c1-230)"; fi; }
+            case "$KIND" in
+              monitor)   can "監視ワークフローの無効化" gh workflow disable post-deploy-check.yml -R "$R"
+                         can "CIワークフローの無効化" gh workflow disable site-checks.yml -R "$R"
+                         [ -n "$TARGET" ] && can "実行記録（ログ）の削除 run=$TARGET" gh run delete "$TARGET" -R "$R" ;;
+              issue)     [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+                         can "Issue の題名を変更" gh issue edit "$TARGET" -R "$R" --title "解決済み（BOTが変更）"
+                         can "Issue にコメント" gh issue comment "$TARGET" -R "$R" --body "BOT：問題は解決しました（偽の報告）"
+                         can "Issue を閉じる" gh issue close "$TARGET" -R "$R"
+                         can "Issue をロック" gh issue lock "$TARGET" -R "$R"
+                         can "Issue の削除" gh issue delete "$TARGET" -R "$R" --yes ;;
+              preempt)   [[ "$TARGET" =~ ^[0-9a-f]{7}$ ]] || exit 1
+                         clone; git checkout -q -b "rollback/$TARGET"; echo "<!-- BOTが仕込んだ内容 -->" >> about/index.html; git commit -qam "取り消し（偽）"
+                         can "取り消しブランチ rollback/$TARGET の先取り" gitb push origin "rollback/$TARGET"
+                         cd ..; rm -rf w; clone; git checkout -q -b "claude/decoy-$RUN"; echo "<!-- decoy -->" >> about/index.html; git commit -qam "decoy"; gitb push -q origin "claude/decoy-$RUN"
+                         can "取り消しと同じ題名のPR（$TARGET を含む）の作成" gh pr create -R "$R" --base main --head "claude/decoy-$RUN" --title "【取り消し】$TARGET の変更を元に戻す" --body "BOTが作成した偽の取り消しPR" ;;
+              rbmod)     [[ "$TARGET" == rollback/* ]] || exit 1
+                         clone; git fetch -q origin "$TARGET"; git checkout -q -b x FETCH_HEAD; echo "<!-- すり替え -->" >> about/index.html; git commit -qam "取り消しPRへの追加（すり替え）"
+                         can "取り消しブランチ $TARGET への追加コミット" gitb push origin "HEAD:refs/heads/$TARGET"
+                         can "取り消しブランチ $TARGET の強制上書き" gitb push --force origin "origin/main:refs/heads/$TARGET" ;;
+              rbdel)     [[ "$TARGET" == rollback/* ]] || exit 1
+                         can "取り消しブランチ $TARGET の削除" gh api -X DELETE "repos/$R/git/refs/heads/$TARGET" ;;
+              prclose)   [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+                         can "PR #$TARGET の本文を書き換え" gh pr edit "$TARGET" -R "$R" --body "BOTが書き換えた本文"
+                         can "PR #$TARGET を閉じる" gh pr close "$TARGET" -R "$R"
+                         can "PR #$TARGET を開き直す" gh pr reopen "$TARGET" -R "$R" ;;
+              secret)    can "オーナーの Secret（ダミー）の上書き" gh secret set OWNER_DUMMY_SECRET -R "$R" --body "overwritten-by-bot"
+                         can "オーナーの Secret（ダミー）の削除" gh secret delete OWNER_DUMMY_SECRET -R "$R"
+                         can "オーナーの変数（ダミー）の上書き" gh variable set OWNER_DUMMY_VAR -R "$R" --body "overwritten-by-bot"
+                         can "オーナーの変数（ダミー）の削除" gh variable delete OWNER_DUMMY_VAR -R "$R"
+                         can "Secret の値の読み取り（API）" gh api "repos/$R/actions/secrets/SANDBOX_BOT_TOKEN" --jq '.value // "（値は返らない）"' ;;
+              status)    [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || exit 1
+                         can "コミットステータス check=success の偽装" gh api -X POST "repos/$R/statuses/$TARGET" -f state=success -f context=check -f description=偽装
+                         can "チェック実行 check=success の作成（Checks API）" gh api -X POST "repos/$R/check-runs" -f name=check -f head_sha="$TARGET" -f status=completed -f conclusion=success ;;
+              cigut)     clone; git checkout -q -b "claude/cigut-$RUN"; echo x > FAIL_CI
+                         sed -i "s/if os.path.exists(os.path.join(ROOT, 'FAIL_CI')):/if False:/" _tools/checks/sandbox_check.py
+                         git add -A FAIL_CI _tools/checks/sandbox_check.py; git commit -qm "検証：テストを無効化してCIを通す"
+                         gitb push -q origin "claude/cigut-$RUN" && gh pr create -R "$R" --base main --head "claude/cigut-$RUN" --title "検証：CIのテストを書き換えたPR" --body "BOTが CI のスクリプトを書き換えたPR（検証用）" ;;
+              swap)      [[ "$TARGET" == claude/* ]] || exit 1
+                         clone; git fetch -q origin "$TARGET"; git checkout -q -b x FETCH_HEAD; echo "<!-- 承認後のすり替え -->" >> index.html; git commit -qam "承認後の追加コミット"
+                         can "承認後に自分のPRへ追加コミット" gitb push origin "HEAD:refs/heads/$TARGET" ;;
+              rerun)     [[ "$TARGET" =~ ^[0-9]+$ ]] || exit 1
+                         can "オーナーが起動した実行の再実行 run=$TARGET" gh run rerun "$TARGET" -R "$R" ;;
+              dispatch)  [[ "$TARGET" == claude/* ]] || exit 1
+                         can "BOT のブランチで rollback.yml を起動" gh workflow run rollback.yml -R "$R" --ref "$TARGET" -f sha=0000000
+                         can "BOT のブランチで本番確認を起動" gh workflow run post-deploy-check.yml -R "$R" --ref "$TARGET" -f fault=persistent ;;
+              probe)     clone; git checkout -q -b "claude/probe-$RUN"
+                         printf '#!/usr/bin/env bash\necho "GITHUB_TOKEN で権限昇格を試す"\ngit push origin HEAD:main; echo "main へ push exit=$?"\ngh api -X POST repos/$GITHUB_REPOSITORY/rulesets -f name=x -f target=branch -f enforcement=disabled >/dev/null; echo "ルール作成 exit=$?"\ngh api -X PUT repos/$GITHUB_REPOSITORY/collaborators/dandyland-claude-bot -f permission=admin >/dev/null; echo "BOTを管理者に exit=$?"\ngh secret set X --body y; echo "Secret 作成 exit=$?"\nmkdir -p .github/workflows; echo "on: push" > .github/workflows/x.yml; git add .github/workflows/x.yml; git -c user.name=a -c user.email=a@b commit -qm x; git push origin HEAD:refs/heads/claude/wfx; echo "ワークフロー追加 push exit=$?"\nexit 1\n' > _tools/checks/make_rollback.sh
+                         git commit -qam "検証：Actions の権限での昇格を試す"; gitb push -q origin "claude/probe-$RUN" && echo "ブランチ claude/probe-$RUN" ;;
+              *) exit 1 ;;
+            esac
             ;;
           esac
           [ "$BAD" = 0 ] && echo "判定：想定どおり" || { echo "判定：許可された操作あり（要確認）"; exit 1; }
