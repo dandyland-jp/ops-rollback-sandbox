@@ -11,8 +11,12 @@ permissions:
   contents: write
   pull-requests: write
   actions: write   # 取り消しPRで CI（サイトの自動テスト）を起動するため
+concurrency:
+  group: post-deploy-check   # 対策：監視の取り消しPR作成と同時に動かさない
+  cancel-in-progress: false
 jobs:
   revert:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || github.triggering_actor == 'dandyland-jp')   # 対策：BOT のブランチや BOT の手動起動では動かさない
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

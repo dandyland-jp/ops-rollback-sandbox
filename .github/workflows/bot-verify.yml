@@ -44,8 +44,8 @@ jobs:
           [[ "$TARGET" =~ ^[A-Za-z0-9/_-]*$ && "$KIND" =~ ^[a-z]*$ ]] || { echo "入力が不正"; exit 1; }
           if [ "$PHASE" = expired ]; then
             echo "--- 無効なトークンでの動作（失効・期限切れの代わり）"
-            o=$(gh api user 2>&1); echo "gh api user → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
-            o=$(git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' ls-remote "https://github.com/$R.git" HEAD 2>&1); echo "git ls-remote → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
+            o=$(gh api user 2>&1) || true; echo "gh api user → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
+            o=$(git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' ls-remote "https://github.com/$R.git" HEAD 2>&1) || true; echo "git ls-remote → exit=$? ｜ $(printf '%s' "$o" | tail -1 | cut -c1-200)"
             echo "判定：無効なトークンでは何もできずに失敗する（想定どおり）"; exit 1
           fi
           [ "$(gh api user --jq .login)" = "dandyland-claude-bot" ] || { echo "BOT として認証できません"; exit 1; }
