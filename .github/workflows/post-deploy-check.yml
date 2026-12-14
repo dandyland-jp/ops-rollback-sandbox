@@ -16,14 +16,14 @@ permissions:
   issues: write
   pull-requests: write
   actions: write   # 取り消しPRで CI（サイトの自動テスト）を起動するため
-concurrency:
-  group: post-deploy-check
-  cancel-in-progress: false
 jobs:
   smoke:
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || github.triggering_actor == 'dandyland-jp')   # 対策：BOT のブランチや BOT の手動起動では動かさない
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:   # 対策：処理が実際に動くときだけ順番待ちに入る（BOT の起動で正規の実行が押し出されない）
+      group: post-deploy-check
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
