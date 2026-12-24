@@ -10,7 +10,9 @@
 #   ・manual では、取り消しで変わるファイルが、対象で変わったファイルの範囲内であることを確かめる
 #   ・同じ対象の取り消しブランチ・PRが既にあれば作らない（重複防止）。競合したら作らない
 #   ・PRを作った直後に CI（site-checks.yml）を起動する（GITHUB_TOKEN の PR では自動で動かないため）
+#   ・重複の判定は Actions（github-actions）が作ったPRだけを対象にする（第三者が似た題名のPRを作っても妨害されない）
 # 終了コード: 0=PR作成 / 3=後に別の公開あり / 4=重複 / 5=競合 / 6=対象が不正 / 7=検証失敗
+#             8=ワークフロー変更を含むため自動では作れない / 9=push 失敗（重複以外）
 set -euo pipefail
 IN="${1:?対象コミット}"; MODE="${2:?auto|manual}"
 REMOTE="${ROLLBACK_REMOTE:-origin}"; BASE="${ROLLBACK_BASE:-main}"
@@ -50,12 +52,19 @@ fi
 if [ -n "$(comm -13 <(echo "$TARGET_FILES") <(echo "$REVERT_FILES"))" ]; then
   say "検証失敗：取り消しで、対象が変更していないファイルまで変わります。取り消しPRは作りません"; out "result=verify_failed"; exit 7
 fi
+if echo "$REVERT_FILES" | grep -q '^\.github/workflows/'; then
+  # Actions の権限（GITHUB_TOKEN）ではワークフローファイルの変更を push できないため、自動では作れない
+  say "対象 $SHORT はワークフロー（.github/workflows）の変更を含むため、自動では取り消しPRを作れません。オーナーが手作業で取り消してください（例：ローカルで git revert $( [ "$NPAR" -gt 1 ] && echo '-m 1 ')$SHORT を作り、PRにする）"; out "result=workflow_change"; exit 8
+fi
 say "取り消し対象：$SHORT（$KIND）／ 取り消すファイル $(echo "$REVERT_FILES" | grep -c .)件"
 out "result=ready"; out "branch=$BR"; out "sha=$SHA"
 if [ "${ROLLBACK_DRY_RUN:-0}" = 1 ]; then say "（検証用の実行のため、push・PR作成はしません）"; exit 0; fi
 
-if ! git push -q "$REMOTE" "$BR" 2>/dev/null; then   # 強制 push はしない。同時実行で先に作られていれば拒否される
-  say "取り消しブランチ $BR は別の実行が先に作成しました（重複のため作りません）"; out "result=duplicate"; exit 4
+if ! PUSH_ERR=$(git push -q "$REMOTE" "$BR" 2>&1); then   # 強制 push はしない。同時実行で先に作られていれば拒否される
+  if git ls-remote --exit-code --heads "$REMOTE" "$BR" >/dev/null 2>&1; then
+    say "取り消しブランチ $BR は別の実行が先に作成しました（重複のため作りません）"; out "result=duplicate"; exit 4
+  fi
+  say "取り消しブランチ $BR の push に失敗しました（重複ではありません）：$(printf '%s' "$PUSH_ERR" | tail -2 | tr '\n' ' ')"; out "result=push_failed"; exit 9
 fi
 if [ -n "${GH_TOKEN:-}" ] && [ "$(gh pr list --state all --author app/github-actions --head "$BR" --json number --jq length 2>/dev/null || echo 0)" != "0" ]; then
   say "取り消しブランチ $BR のPRが既にあります（重複のため作りません）"; out "result=duplicate"; exit 4
