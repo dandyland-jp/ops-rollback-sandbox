@@ -1,4 +1,11 @@
-# 【検証用】PR ごとの自動テスト（本番の site-checks.yml と同じく job 名は check、pull_request と workflow_dispatch で動く）
+# Pull Request ごとの自動テスト（本番には何も送らない・何も変更しない）
+# ・GA4・フォーム送信先・電話・LINE・canonical・index設定が消えていないか
+# ・リンク切れ、構造化データ、保護ファイル（CNAME・js/main.js・robots.txt）、誇大表現
+# ・Webフォントのサブセットに足りない文字がないか
+# ・変更したページを 320 / 390 / 1440px で表示して、はみ出し・画像・JSエラーがないか
+# 安全のため：PR のコードは読み取り権限だけ・Secret なしで実行する（pull_request_target は使わない）。
+#   チェック用のスクリプトは main のものを使う。ただし、この設定ファイル自体は PR 側のものが使われるため、
+#   .github/ を変更する PR は CI の合格だけで判断せず、オーナーが差分を確認する。
 name: サイトの自動テスト
 on:
   pull_request:
@@ -9,15 +16,30 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      CHROME: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@v4
-      - name: チェック用スクリプトは main のものを使う（PR 側の書き換えでテストを無効化させない）
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch -q --depth=1 origin "${{ github.base_ref }}"
-          git checkout FETCH_HEAD -- _tools/checks/
-          git diff --quiet HEAD -- _tools/checks/ || echo "::warning::このPRはチェック用スクリプトを変更しています。変更後のスクリプトはマージ後に有効になります（このCIでは main のものを使用）。"
+        with:
+          fetch-depth: 0
+          persist-credentials: false   # PR のコードから認証情報を使えないようにする
+      - name: チェック用スクリプトは main のものを使う（PR 側の書き換え・ファイル追加で検査を無効化させない）
+        run: |   # 手動起動（workflow_dispatch）の CI も必須チェックに数えられるため、PR のときと同じ処理をする
+          BASE=origin/${{ github.base_ref || 'main' }}
+          # 改名（例：CNAME → 別名）を「削除」として検出し、日本語のファイル名もそのまま扱う
+          git config diff.renames false; git config core.quotePath false
+          CHANGED=$(git diff --name-only "$BASE"...HEAD)
+          # 公開対象や差分の見え方を変え、検査対象を外せる設定ファイルは不合格にする
+          if echo "$CHANGED" | grep -E '(^|/)\.gitattributes$|^\.gitmodules$|^_config\.|^\.nojekyll$'; then
+            echo "::error::公開範囲や検査の対象を変える設定ファイルが変更されています（オーナーの確認が必要）"; exit 1
+          fi
+          if echo "$CHANGED" | grep -qE '^(\.github|_tools)/.*(\.ya?ml|\.py|\.sh)$'; then
+            echo "::warning::CI の設定またはチェック用スクリプトが変更されています。CI の合格だけで判断せず、差分を確認してください（_tools は main のもので検査しています）。"
+          fi
+          # PR が追加したファイル（例：_tools/checks/json.py）が読み込まれないよう、_tools は丸ごと main のものに置き換える
+          rm -rf _tools
+          git checkout "$BASE" -- _tools
       - name: チェック
         run: |
           bash -n _tools/checks/make_rollback.sh
